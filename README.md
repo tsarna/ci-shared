@@ -250,6 +250,17 @@ resurrected to stand in for a malformed later one, because reporting a stale
 summary under a fresh label is worse than reporting none. Both skills tell the
 agent this.
 
+A marker being *quoted* rather than used does not count, so "the format is
+`` `<!-- slack: … -->` `` " in a maintainer's comment or a later Devin review
+will not replace the real summary with `…`. Markers inside backticks or a
+fenced block are ignored; inline code spans are otherwise left alone, because a
+real marker may well contain one. Two cases are not covered and are not worth
+the risk of covering: a four-space indented code block, and a bare
+unbackticked mention. The second is barely reachable, since an unbackticked
+`<!-- … -->` renders as nothing at all and so is no way to show anyone the
+syntax. In either case a maintainer can correct the notice by posting a real
+marker, since the last one wins.
+
 Both files assume the same `gh-devin-handoff` role, so the IAM trust policy
 names **both** workflow files in its `job_workflow_ref` condition. Adding a
 third file here means adding it there too, or it fails at assume-role.

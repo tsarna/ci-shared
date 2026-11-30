@@ -218,6 +218,10 @@ Rules for that line:
   earlier marker: the last marker in the thread decides, valid or not, so a
   malformed one loses the summary rather than silently reinstating a previous
   one.
+- Do not quote the marker syntax in a comment to explain it. A marker inside
+  backticks or a fenced block is ignored, so the usual way of showing it is
+  safe — but it is simpler not to write the pattern at all except when you
+  mean it.
 - Never put a diff, a rendered manifest, a log excerpt, an environment
   variable, a secret's value or a token in it. A `file:line`, or a chart name
   and version, is the most detail it should carry, and both survive intact. Do

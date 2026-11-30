@@ -174,11 +174,47 @@ jobs:
           # per-comment flattening above buys, and it is the half that is easy
           # to get wrong, because an unterminated opener otherwise reaches
           # whatever `-->` appears next in the thread.
-          # awk rather than `sed 's/<!--/\n<!--/g'`: a `\n` in sed's
-          # replacement is a GNU extension that BSD sed does not honour, and
-          # this logic is worth being able to run outside a runner.
+          # A marker that is being QUOTED rather than used must not win. "The
+          # format is `<!-- slack: ... -->`", in a maintainer's comment or a
+          # later Devin review, would otherwise replace the real summary with
+          # "...", because it is the last marker and it is perfectly well
+          # formed. Note this was true before the last-marker rule as well --
+          # a quoted marker always beat an earlier real one.
+          #
+          # Both guards work on the whole flattened body, before the split,
+          # because afterwards the character that preceded a `<!--` has been
+          # left on the end of the previous line where it cannot be seen:
+          #
+          #  - fenced spans are removed outright, which takes any marker
+          #    inside them with it;
+          #  - an opener directly after a backtick is defanged (the dashes are
+          #    dropped so it no longer reads as a comment opener).
+          #
+          # Deliberately NOT stripping inline code spans in general: a real
+          # marker may well contain one, e.g. `<!-- slack: bumped `foo` to
+          # v2 -->`, and stripping would silently eat the detail the skills
+          # ask the agent to include.
+          #
+          # What this does not catch: a four-space indented code block, and a
+          # bare unbackticked mention. The second is barely reachable in
+          # practice -- an unbackticked `<!-- ... -->` renders as nothing at
+          # all, so anyone demonstrating the syntax has to backtick or fence
+          # it for it to be visible, which is exactly the case above. Either
+          # way a maintainer can correct it by posting a real marker.
+          #
+          # awk rather than `sed 's/<!--/\n<!--/g'` for the split: a `\n` in
+          # sed's replacement is a GNU extension that BSD sed does not honour,
+          # and this logic is worth being able to run outside a runner.
+          # The backticks below are literal data for sed and awk -- Markdown's
+          # code markers -- not command substitution. shellcheck reads one
+          # inside single quotes as an intended substitution and says so
+          # (SC2016); the alternative is building them with printf '\140' and
+          # double-quoting both patterns, which turns ``` into
+          # ${bt}${bt}${bt} and is far harder to check by eye than this is.
+          # shellcheck disable=SC2016
           last=$(printf '%s' "$all" \
-                 | awk '{ gsub(/<!--/, "\n<!--"); print }' \
+                 | sed -e 's/```[^`]*```//g' \
+                 | awk '{ gsub(/`<!--/, "`<!"); gsub(/<!--/, "\n<!--"); print }' \
                  | grep -E '^<!-- *slack:' | tail -1) || last=""
           raw=$(printf '%s' "$last" \
                 | sed -n 's/^<!-- *slack: *\([^>]*[^ >]\) *-->.*/\1/p') || raw=""
