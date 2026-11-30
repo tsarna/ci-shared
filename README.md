@@ -92,14 +92,16 @@ It runs only when all of this holds:
   `github-actions[bot]` or an owner, member or collaborator; then in Devin's
   session list for a session tagged `sha-<head>`. The tag is set in the same
   request that creates the session, so a run that died before writing its
-  comment is still caught. That run's comment is written then, and no second
-  session opens;
+  comment is still caught. That run's comment is written then, a Slack notice
+  says so, and no second session opens. The session list only reaches back
+  seven days (below), so the second check does too: a head SHA that stays red
+  for more than a week with its comment also missing gets a second session;
 - the daily session cap has not been reached. This is counted from Devin's own
   session list, so it holds across repos. The list is filtered on the server to
   the `renovate-ci` tag and the last seven days, every page is read (up to ten
   pages of 200), and the tag and date are checked again on our side. It
-  **fails closed**: if the list cannot be read, does not parse, or runs past
-  ten pages, no session opens. It is still a time-of-check race — several PRs
+  **fails closed**: if the list cannot be read, does not parse (including a
+  missing `has_next_page`), or runs past ten pages, no session opens. It is still a time-of-check race — several PRs
   going red at once all read the same count — so the per-head-SHA dedupe, not
   the cap, is the tight bound.
 
@@ -152,7 +154,8 @@ would have left the one file the agent is told to obey verbatim mutable.
 Two halves, in two files, posting to the same private `#automation` channel
 through an incoming webhook read from SSM.
 
-**`ci-gate.yml` reports the trigger.** A handoff opened, failed (session
+**`ci-gate.yml` reports the trigger.** A handoff opened, already open (found
+by its `sha-<head>` tag after an earlier run lost its comment), failed (session
 creation returned an error), or declined — cap reached, session list unreadable
 or too long, response shape moved. The declines matter
 most: a handoff that silently does not happen is the failure nothing else
@@ -176,7 +179,9 @@ and `devin-notify` lifts it out. Only comments by the Devin app
 (`devin_bot`, default `devin-ai-integration[bot]`) or by the repository's
 owner, members and collaborators are read, and the last such marker wins. A
 maintainer can correct a summary by posting a marker of their own; a passer-by
-cannot write the line that lands in the channel. The marker may start with `needs-human:`,
+cannot write the line that lands in the channel. The Devin login is shared by
+every Devin session that can reach the repo, not only the handoff's, so a
+marker another Devin session writes (one doing a review, say) is trusted too. The marker may start with `needs-human:`,
 which the GitOps skill uses for its "real change, but must not be made
 mechanically" outcome — otherwise indistinguishable from `devin-no-fix`.
 No marker is not an error: the notice goes out with the PR title and says the

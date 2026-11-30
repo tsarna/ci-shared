@@ -612,6 +612,13 @@ jobs:
           # parse failure means the response shape moved, a missing last page
           # means the count is a floor, and the honest response to "I cannot
           # tell what has been spent" is to stop rather than to keep spending.
+          # That includes `has_next_page` itself: the schema defaults it to
+          # false, so if it were renamed or dropped, reading a missing field as
+          # "last page" would quietly undercount. It must be a boolean.
+          #
+          # The seven-day window also bounds the dedupe: a session for this sha
+          # older than that is not seen here, and only the marker comment
+          # stands between it and a second session.
           now=$(date -u +%s)
           midnight=$(( now - now % 86400 ))
           since=$(( midnight - 6 * 86400 ))
@@ -629,7 +636,12 @@ jobs:
                    -o page.json "$@" || return 1
               jq -c '.items | if type == "array" then .[] else error("no items array") end' \
                  page.json >> sessions.jsonl || return 1
-              [ "$(jq -r '.has_next_page' page.json)" = true ] || return 0
+              # Not `jq -e`: that exits 1 on a literal false, the normal last page.
+              more=$(jq -r '.has_next_page
+                            | if type == "boolean" then tostring
+                              else error("has_next_page missing or not a boolean") end' \
+                       page.json) || return 1
+              [ "$more" = true ] || return 0
               after=$(jq -re '.end_cursor' page.json) || return 1
             done
             return 2 # more pages than we are willing to read
@@ -654,12 +666,17 @@ jobs:
           if [ -n "$prior" ]; then
             sid=$(printf '%s' "$prior" | jq -r '.session_id')
             surl=$(printf '%s' "$prior" | jq -r '.url // empty')
+            surl=${surl:-https://app.devin.ai/sessions/$sid}
             echo "Devin already has session $sid for $HEAD_SHA -- not opening another."
             {
               echo "session_id=$sid"
-              echo "session_url=${surl:-https://app.devin.ai/sessions/$sid}"
+              echo "session_url=$surl"
               echo "recovered=true"
             } >> "$GITHUB_OUTPUT"
+            # Say so: this path means an earlier run's Mark step failed or was
+            # cancelled, which nothing else would surface.
+            notice ":information_source:" "Handoff already open" \
+              "found by its sha tag; its missing PR comment is written now · <$surl|session>"
             exit 0
           fi
 
