@@ -163,7 +163,16 @@ reports.
 
 **`devin-notify.yml` reports the outcome.** It runs on `pull_request:
 [labeled]`, filtered to the `devin-*` labels on a PR authored by the Renovate
-app. It is a separate workflow file rather than a third job in `ci-gate.yml`
+app whose head branch is in **this same repository**. That last condition is
+the one that holds against an outside caller, and it matters more than the
+owner check beside it: this repository is public, so anything may call this
+workflow, and on a fork PR the calling workflow file comes from the PR's head
+— so whoever opened it picks `renovate_bot` and `devin_bot`, and every other
+author condition becomes one they control. The trust policy does not help
+there either, since `sub` and `job_workflow_ref` both still match. Excluding
+forks is what removes that. `ci-gate.yml`'s handoff job carries the same check.
+
+It is a separate workflow file rather than a third job in `ci-gate.yml`
 because a skipped job there would publish a second, skipped `CI Success` check
 run against the same commit — and a required status check is evaluated on the
 newest run bearing that name.
@@ -211,11 +220,22 @@ Doing it this way also keeps the webhook inside our own CI instead of handing it
 to the vendor, costs no ACU, and cannot be skipped by a session that ran out of
 budget or died.
 
-Everything lifted out of a PR comment is downstream of repository content,
-dependency changelogs and test output, so it is treated as text: `<`, `>` and
-`@` are stripped — which removes every Slack link and mention construct
-(`<@U…>`, `<!channel>`, `<url|text>`) — non-printables are dropped, and the
-result is cut to 240 characters.
+Everything lifted out of a PR comment, and the PR title used in its place, is
+downstream of repository content, dependency changelogs and test output, so it
+is treated as text. `<`, `>` and `@` are stripped, which removes Slack's
+explicit link and mention constructs (`<@U…>`, `<!channel>`, `<url|text>`).
+That alone would not stop a bare URL, because Slack auto-links those with no
+markup at all, so `://` is reduced to `//` as well: a URL arrives broken
+instead of clickable, while the colon in the `file.go:901` reference the skills
+ask for survives. A bare `host.tld` with no scheme may still auto-link in some
+clients — closing that would mean stripping dots, which would take the file
+references and chart versions with it, and the channel is private. Finally
+non-printables are dropped and the result is cut to 240 characters.
+
+Note also that a marker containing a `>` anywhere in its text is discarded
+whole rather than truncated: it is matched up to the first `>`, so nothing
+then matches the closing `-->`. The notice falls back to the PR title and says
+the summary line was missing. Both skills tell the agent this.
 
 Both files assume the same `gh-devin-handoff` role, so the IAM trust policy
 names **both** workflow files in its `job_workflow_ref` condition. Adding a
@@ -308,3 +328,18 @@ Both markers are read only from trusted authors. A `<!-- devin-ci-fix sha=… --
 counts only when `github-actions[bot]` or a maintainer wrote it, and a
 `<!-- slack: … -->` only when Devin or a maintainer did. Anyone else who can
 comment can neither suppress a handoff nor put words in the channel.
+
+Note what that does and does not rest on. `renovate_bot` and `devin_bot` are
+inputs, so the allowlist is chosen by whoever wrote the calling workflow — not
+by this repository. For our own repos that is the same person; for a fork PR it
+would be the contributor, which is why both credential-bearing jobs require the
+PR's head to be in the same repository. Treat those two inputs as part of the
+caller's trust boundary, and keep the same-repo check on any third job added
+here.
+
+The `devin` environment is **not** an approval gate. It exists to put
+`:environment:devin` in the OIDC subject, which is what the role's trust policy
+matches on; it carries no protection rules, and the calling repositories do not
+declare it at all. Nothing in this pipeline waits for a human. Required
+reviewers on the `devin` environment here is the one lever that would change
+that, at the cost of the automation no longer being automatic.

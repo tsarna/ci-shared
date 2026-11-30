@@ -210,11 +210,16 @@ and they are the ones most worth reading. Mark them by starting the line with
 Rules for that line:
 
 - One sentence, under 240 characters. It is cut off there.
-- No `<` or `>` anywhere in it. They are stripped before posting — they are
-  Slack's link and mention syntax — and a `>` ends the marker early.
+- No `<` or `>` anywhere in it. They are Slack's link and mention syntax, so
+  they are stripped before posting — and a `>` costs you the whole line, not
+  just the rest of it: the marker is matched up to the first `>`, so one
+  inside the text means nothing matches `-->` and the line is discarded. The
+  notice then falls back to the PR title.
 - Never put a diff, a rendered manifest, a log excerpt, an environment
   variable, a secret's value or a token in it. A `file:line`, or a chart name
-  and version, is the most detail it should carry.
+  and version, is the most detail it should carry, and both survive intact. Do
+  not put a URL in it: the scheme is removed, so one arrives broken rather
+  than clickable.
 - One marker, in your final comment only. Only markers in comments by the
   Devin app (yours, or any other Devin session's) and by a maintainer are
   read, and the last of those wins. A maintainer may

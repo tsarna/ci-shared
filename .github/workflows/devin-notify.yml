@@ -65,9 +65,24 @@ jobs:
     # `devin-in-progress` is excluded explicitly as well as structurally: if the
     # gate ever marks a PR with something other than GITHUB_TOKEN, this file
     # should not start narrating progress into an outcomes channel.
+    #
+    # The same-repo check is the one that has to hold against an outside
+    # caller, and it is load-bearing here in a way the owner check is not.
+    # This repository is public, so any repository may call this workflow; on a
+    # `pull_request` from a fork the workflow file comes from the PR's head, so
+    # whoever opened it writes the calling job and therefore chooses
+    # `renovate_bot` and `devin_bot`. Both would then name their own login, and
+    # every author condition below is one they control. The role's trust policy
+    # does not stop that either: `sub` is `repo:tsarna/<base>:environment:devin`
+    # and `job_workflow_ref` is this file at the tag they pinned, so both
+    # conditions match and the Slack webhook is readable. Requiring the head to
+    # be this same repository is what removes the fork, and with it the only
+    # path by which the author inputs are attacker-chosen. ci-gate.yml's
+    # handoff job carries the identical check for the same reason.
     if: >-
       github.repository_owner == 'tsarna'
       && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
       && startsWith(inputs.label, 'devin-')
       && inputs.label != 'devin-in-progress'
       && github.event.pull_request.user.login == inputs.renovate_bot
@@ -127,19 +142,31 @@ jobs:
             needs-human:*) needs_human=true; raw=${raw#needs-human:} ;;
           esac
 
-          # Everything above came out of a PR comment, which is downstream of
-          # repository content, dependency changelogs and test output. Treat it
-          # as text, never as Slack markup: dropping < and > removes every link
-          # and mention construct Slack has (<@U…>, <!channel>, <url|text>),
-          # and the length cap keeps a runaway comment from becoming a wall.
-          clean=$(printf '%s' "$raw" | tr -d '<>@' | tr -cd '[:print:]' \
-                  | tr -s ' ' | sed -e 's/^ *//' -e 's/ *$//' | cut -c1-240)
+          # Everything below came out of a PR comment or a PR title, both of
+          # which are downstream of repository content, dependency changelogs
+          # and test output. Treat them as text, never as Slack markup.
+          #
+          # Dropping < and > removes Slack's explicit link and mention
+          # constructs -- <@U…>, <!channel>, <url|text>. It does NOT stop a
+          # bare URL: Slack auto-links those, so `https://x/y` would arrive
+          # clickable with no markup at all. Removing the scheme separator is
+          # what defeats that, and it is deliberately narrow -- `://` becomes
+          # `//`, while the colon in the `file.go:901` reference the skills ask
+          # for survives. A bare `host.tld` with no scheme may still auto-link
+          # in some clients; closing that would mean stripping dots, which
+          # would take the file references and chart versions with it, and this
+          # channel is private. The length cap keeps a runaway comment from
+          # becoming a wall.
+          sanitise() { # sanitise <max-chars>; reads stdin
+            tr -d '<>@' | sed -e 's|://|//|g' | tr -cd '[:print:]' \
+              | tr -s ' ' | sed -e 's/^ *//' -e 's/ *$//' | cut -c1-"$1"
+          }
+          clean=$(printf '%s' "$raw" | sanitise 240)
 
           if [ -z "$clean" ]; then
             # No marker: the label still tells the truth, so report that much
             # rather than nothing, and say the detail is missing.
-            clean=$(printf '%s' "$PR_TITLE" | tr -d '<>@' | tr -cd '[:print:]' \
-                    | tr -s ' ' | cut -c1-200)
+            clean=$(printf '%s' "$PR_TITLE" | sanitise 200)
             clean="${clean} _(no summary line in the PR comment)_"
           fi
 

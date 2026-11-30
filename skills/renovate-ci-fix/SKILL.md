@@ -143,10 +143,15 @@ Rules for that line:
 - It is the **finding**, not a status. "Updated the two call sites the release
   renamed, `-race` still on" tells a reader whether they need to open the PR.
   "Investigated and commented" does not.
-- No `<` or `>` anywhere in it. They are stripped before posting — they are
-  Slack's link and mention syntax — and a `>` ends the marker early.
+- No `<` or `>` anywhere in it. They are Slack's link and mention syntax, so
+  they are stripped before posting — and a `>` costs you the whole line, not
+  just the rest of it: the marker is matched up to the first `>`, so one
+  inside the text means nothing matches `-->` and the line is discarded. The
+  notice then falls back to the PR title.
 - Never put a diff, a log excerpt, test output, an environment variable or a
-  token in it. A `file:line` reference is the most detail it should carry.
+  token in it. A `file:line` reference is the most detail it should carry, and
+  it survives intact. Do not put a URL in it: the scheme is removed, so one
+  arrives broken rather than clickable.
 - One marker, in your final comment only. Only markers in comments by the
   Devin app (yours, or any other Devin session's) and by a maintainer are
   read, and the last of those wins. A maintainer may
