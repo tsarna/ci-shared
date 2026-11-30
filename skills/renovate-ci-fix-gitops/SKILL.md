@@ -214,7 +214,10 @@ Rules for that line:
   they are stripped before posting — and a `>` costs you the whole line, not
   just the rest of it: the marker is matched up to the first `>`, so one
   inside the text means nothing matches `-->` and the line is discarded. The
-  notice then falls back to the PR title.
+  notice then falls back to the PR title. It does **not** fall back to an
+  earlier marker: the last marker in the thread decides, valid or not, so a
+  malformed one loses the summary rather than silently reinstating a previous
+  one.
 - Never put a diff, a rendered manifest, a log excerpt, an environment
   variable, a secret's value or a token in it. A `file:line`, or a chart name
   and version, is the most detail it should carry, and both survive intact. Do

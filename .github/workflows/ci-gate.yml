@@ -112,7 +112,12 @@ env:
   # one "default channel" in Devin's docs belongs to the webapp composer's sync
   # toggle, which an API session never passes through. So the trigger side
   # reports itself. Devin's own narration is relayed separately.
-  SSM_SLACK_PARAMETER: /awusoh02/apps/slack/automation-webhook
+  # `-2`: see the note in devin-notify.yml. The parameter moved so that
+  # versions of these two files pinned at older refs -- which stay callable
+  # forever, a merged fix notwithstanding -- read a name this role no longer
+  # grants. Both files must name the same parameter, so they move together
+  # even though the flaw that prompted it was in devin-notify.yml alone.
+  SSM_SLACK_PARAMETER: /awusoh02/apps/slack/automation-webhook-2
   SESSION_TAG: renovate-ci
 
 jobs:

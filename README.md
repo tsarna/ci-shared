@@ -164,13 +164,23 @@ reports.
 **`devin-notify.yml` reports the outcome.** It runs on `pull_request:
 [labeled]`, filtered to the `devin-*` labels on a PR authored by the Renovate
 app whose head branch is in **this same repository**. That last condition is
-the one that holds against an outside caller, and it matters more than the
-owner check beside it: this repository is public, so anything may call this
-workflow, and on a fork PR the calling workflow file comes from the PR's head
-— so whoever opened it picks `renovate_bot` and `devin_bot`, and every other
-author condition becomes one they control. The trust policy does not help
-there either, since `sub` and `job_workflow_ref` both still match. Excluding
-forks is what removes that. `ci-gate.yml`'s handoff job carries the same check.
+defence in depth, not the barrier. What it is for: this repository is public,
+so anything may call this workflow, and on a fork PR the calling workflow file
+comes from the PR's head — so whoever opened it picks `renovate_bot` and
+`devin_bot`, and every other author condition becomes one they control.
+Excluding forks takes that away. `ci-gate.yml`'s handoff job carries the same
+check.
+
+What it is *not*: a fork `pull_request` very probably cannot mint an OIDC token
+in the first place — GitHub documents a read-only `GITHUB_TOKEN` and no secrets
+for that case, though the docs stop short of saying whether `id-token: write`
+is downgraded with the rest, and that has not been tested here. And if a fork
+could get a token, this check would not stop it anyway, because the attacker
+picks the ref: the trust policy accepts any `v*` tag and any branch-reachable
+commit, so they would pin a version of the file from before the check existed.
+**No fix to these files is retroactive.** What actually withdraws an old
+version is renaming the SSM parameter it reads — see
+[Turning it off](#turning-it-off).
 
 It is a separate workflow file rather than a third job in `ci-gate.yml`
 because a skipped job there would publish a second, skipped `CI Success` check
@@ -233,9 +243,12 @@ references and chart versions with it, and the channel is private. Finally
 non-printables are dropped and the result is cut to 240 characters.
 
 Note also that a marker containing a `>` anywhere in its text is discarded
-whole rather than truncated: it is matched up to the first `>`, so nothing
-then matches the closing `-->`. The notice falls back to the PR title and says
-the summary line was missing. Both skills tell the agent this.
+whole rather than truncated, and the notice then falls back to the PR title
+and says the summary line was missing. The **last** marker in the thread is
+the one that decides, valid or not — an earlier valid marker is not
+resurrected to stand in for a malformed later one, because reporting a stale
+summary under a fresh label is worse than reporting none. Both skills tell the
+agent this.
 
 Both files assume the same `gh-devin-handoff` role, so the IAM trust policy
 names **both** workflow files in its `job_workflow_ref` condition. Adding a
@@ -336,6 +349,28 @@ would be the contributor, which is why both credential-bearing jobs require the
 PR's head to be in the same repository. Treat those two inputs as part of the
 caller's trust boundary, and keep the same-repo check on any third job added
 here.
+
+### Withdrawing a version
+
+**A fix to either workflow file is not retroactive, and merging it withdraws
+nothing.** The trust policy accepts any `v*` tag and any branch-reachable
+commit, and a tag is immutable, so the flawed text stays callable at its old
+ref forever. Narrowing the policy to the supported refs would mean an IAM edit
+on every release, racing the Renovate bumps that move the callers' hash pins.
+
+So the revocation lever is the **SSM parameter name**. The grants name
+parameters exactly rather than by prefix, precisely so that bumping a name in
+IAM and in the current workflow leaves every older version reading something it
+cannot read. `devin-notify` already treats an unreadable webhook as `no Slack
+webhook configured; skipping notice`, so a withdrawn version degrades to a
+logged no-op rather than a red check on somebody's PR. First use was
+`automation-webhook` → `automation-webhook-2`, to withdraw the pre-v1.3
+`devin-notify.yml`.
+
+Two things this does not do. It does not rotate the credential — do that in
+Slack separately if the old URL should stop working outright. And it does not
+reach `ci-gate.yml`'s session path, which has never needed it: the same-repo
+check is present in every version of that file.
 
 The `devin` environment is **not** an approval gate. It exists to put
 `:environment:devin` in the OIDC subject, which is what the role's trust policy

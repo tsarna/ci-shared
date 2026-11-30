@@ -57,7 +57,15 @@ env:
   AWS_ROLE_ARN: arn:aws:iam::635166557291:role/gh-devin-handoff
   # Optional, exactly as in ci-gate: while the parameter is absent the notice
   # is skipped with a log line rather than failing the job.
-  SSM_SLACK_PARAMETER: /awusoh02/apps/slack/automation-webhook
+  # `-2` is deliberate. Every version of this file up to v1.2.0 read the slack
+  # marker from any commenter and had no same-repo check on the PR, and those
+  # versions stay callable at their old refs forever -- a tag is immutable, so
+  # merging the fix does not withdraw the flaw. Moving the parameter is what
+  # withdraws it: an older version reads a name the role no longer grants, gets
+  # nothing back, and takes its own "no Slack webhook configured" branch. The
+  # IAM grant names this parameter exactly, so the rename is the revocation.
+  # See iam-github-oidc.tf in awusoh02-tofu for the rollout order.
+  SSM_SLACK_PARAMETER: /awusoh02/apps/slack/automation-webhook-2
 
 jobs:
   notify:
@@ -66,19 +74,36 @@ jobs:
     # gate ever marks a PR with something other than GITHUB_TOKEN, this file
     # should not start narrating progress into an outcomes channel.
     #
-    # The same-repo check is the one that has to hold against an outside
-    # caller, and it is load-bearing here in a way the owner check is not.
-    # This repository is public, so any repository may call this workflow; on a
-    # `pull_request` from a fork the workflow file comes from the PR's head, so
-    # whoever opened it writes the calling job and therefore chooses
-    # `renovate_bot` and `devin_bot`. Both would then name their own login, and
-    # every author condition below is one they control. The role's trust policy
-    # does not stop that either: `sub` is `repo:tsarna/<base>:environment:devin`
-    # and `job_workflow_ref` is this file at the tag they pinned, so both
-    # conditions match and the Slack webhook is readable. Requiring the head to
-    # be this same repository is what removes the fork, and with it the only
-    # path by which the author inputs are attacker-chosen. ci-gate.yml's
-    # handoff job carries the identical check for the same reason.
+    # The same-repo check is a LAYER, not the barrier. Worth having, and worth
+    # not overstating -- an earlier version of this comment claimed it was
+    # "what removes the fork", which is wrong in two directions.
+    #
+    # What it is for. This repository is public, so any repository may call
+    # this workflow; on a `pull_request` from a fork the calling workflow file
+    # comes from the PR's head, so whoever opened it writes the calling job and
+    # therefore chooses `renovate_bot` and `devin_bot`. Both would name their
+    # own login and every author condition below would be one they control.
+    # Requiring the head to be in this same repository takes that away.
+    # ci-gate.yml's handoff job carries the identical check.
+    #
+    # Why it is not the barrier. Two reasons, and the second is the one that
+    # actually holds:
+    #
+    #  - a fork `pull_request` very likely cannot mint an OIDC token at all.
+    #    GitHub documents a read-only GITHUB_TOKEN and no secrets for that
+    #    case; the docs do not say outright whether `id-token: write` is
+    #    downgraded with the rest, and this has not been tested live here. If
+    #    it is, the chain dies before reaching any of the conditions below.
+    #  - and if a fork COULD get a token, this check would not stop it,
+    #    because the attacker picks the ref. The trust policy accepts any `v*`
+    #    tag and any branch-reachable commit, so they would pin a version of
+    #    this file from before the check existed and the check would simply not
+    #    be in the code that runs. A fix here can never be retroactive.
+    #
+    # So the thing that actually withdraws those versions is the SSM parameter
+    # rename -- see the note on SSM_SLACK_PARAMETER below. An older
+    # devin-notify.yml reads a name this role no longer grants and posts
+    # nothing. Treat that as the control and this check as defence in depth.
     if: >-
       github.repository_owner == 'tsarna'
       && github.event_name == 'pull_request'
@@ -122,16 +147,41 @@ jobs:
           # comment on the PR could otherwise write the line that lands in the
           # channel. Maintainers stay in so the owner can correct a summary by
           # hand (a later marker wins).
-          # Flattened first: the marker is written by an agent and may well wrap
-          # across lines in the comment body.
+          # Each body is flattened INSIDE jq, so one comment stays one line.
+          # The marker is written by an agent and may well wrap across lines in
+          # the body, hence the flattening; doing it with a `tr` over the whole
+          # stream afterwards is what must be avoided, because that erases the
+          # boundaries between comments. It let an unterminated `<!-- slack:`
+          # in one comment reach a `-->` in a LATER one and report the two
+          # spliced together. One comment per line removes that outright.
           all=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
                 | jq -r --arg bot "$DEVIN_BOT" '.[]
                     | select(.user.login == $bot
                              or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
-                    | .body' \
-                | tr '\r\n\t' '   ')
-          raw=$(printf '%s' "$all" | grep -o '<!-- *slack:[^>]*-->' | tail -1 \
-                | sed -e 's/^<!-- *slack: *//' -e 's/ *-->$//') || raw=""
+                    | .body | gsub("[\\r\\n\\t]"; " ")')
+          # Split so that every `<!--` starts a line, keep the slack markers,
+          # and let the LAST one decide. Doing it in that order matters: the
+          # obvious `grep -o '<!-- *slack:[^>]*-->' | tail -1` silently skips a
+          # marker that has a `>` in its text, because `[^>]*` can never reach
+          # the closing `-->` -- so `tail -1` returned the PREVIOUS marker and
+          # the notice reported a stale summary under the new label. Selecting
+          # the last marker first, and only then requiring it to be well
+          # formed, means a malformed one falls through to the PR title instead
+          # of resurrecting an older line.
+          #
+          # The extraction also requires the marker to close before the next
+          # `<!--` and within its own comment -- the latter is what the
+          # per-comment flattening above buys, and it is the half that is easy
+          # to get wrong, because an unterminated opener otherwise reaches
+          # whatever `-->` appears next in the thread.
+          # awk rather than `sed 's/<!--/\n<!--/g'`: a `\n` in sed's
+          # replacement is a GNU extension that BSD sed does not honour, and
+          # this logic is worth being able to run outside a runner.
+          last=$(printf '%s' "$all" \
+                 | awk '{ gsub(/<!--/, "\n<!--"); print }' \
+                 | grep -E '^<!-- *slack:' | tail -1) || last=""
+          raw=$(printf '%s' "$last" \
+                | sed -n 's/^<!-- *slack: *\([^>]*[^ >]\) *-->.*/\1/p') || raw=""
 
           # A GitOps session can conclude that a change is real but must not be
           # made mechanically. That is the one outcome most worth reading, and
@@ -157,8 +207,15 @@ jobs:
           # would take the file references and chart versions with it, and this
           # channel is private. The length cap keeps a runaway comment from
           # becoming a wall.
+          #
+          # ORDER IS LOAD-BEARING: every stage that DELETES characters has to
+          # run before the `://` substitution, never after. With `tr -cd` after
+          # the sed, `https:<U+0001>//evil.example/x` and the same with a
+          # zero-width space both arrived in the channel as a live link -- the
+          # sed saw `:\x01/`, declined to match, and the delete then closed the
+          # gap behind it. Verified both payloads before and after.
           sanitise() { # sanitise <max-chars>; reads stdin
-            tr -d '<>@' | sed -e 's|://|//|g' | tr -cd '[:print:]' \
+            tr -cd '[:print:]' | tr -d '<>@' | sed -e 's|://|//|g' \
               | tr -s ' ' | sed -e 's/^ *//' -e 's/ *$//' | cut -c1-"$1"
           }
           clean=$(printf '%s' "$raw" | sanitise 240)
