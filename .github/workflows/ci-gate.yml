@@ -213,12 +213,13 @@ jobs:
           # change in how the API reads `tags` or `created_after` shows up here
           # rather than as every live handoff being declined.
           now=$(date -u +%s)
+          since=$(( now - 7 * 86400 ))
           code=$(curl -sS -o list.json -w '%{http_code}' --max-time 20 \
                    -H "Authorization: Bearer $key" \
                    -G "https://api.devin.ai/v3/organizations/$org/sessions" \
                    --data-urlencode "first=200" \
                    --data-urlencode "tags=$SESSION_TAG" \
-                   --data-urlencode "created_after=$(( now - 7 * 86400 ))")
+                   --data-urlencode "created_after=$since")
           echo "devin GET /v3/organizations/<org>/sessions (tag + window filters): HTTP $code"
           case "$code" in
             200) ;;
@@ -227,13 +228,41 @@ jobs:
             422) echo "::error::Devin rejected the list filters (HTTP 422) -- the handoff's budget check sends the same ones and would decline every handoff"; exit 1 ;;
             *) echo "::error::unexpected status $code"; exit 1 ;;
           esac
-          # Counted on our side too, so an ignored filter is not fatal to the
-          # budget -- but it would make the listing far longer, so say so.
+          # Both filters are counted again on our side, so an ignored one does
+          # not corrupt the budget. What it does is lengthen the listing, and
+          # the handoff reads at most 10 pages of 200 before refusing to guess
+          # -- so a filter quietly stopping being applied ends, once the org is
+          # big enough, as every handoff declining. That is why these are hard
+          # failures here rather than warnings: this job is run by hand to ask
+          # "will the handoff work", and it should answer yes or no.
           if ! jq -e --arg t "$SESSION_TAG" \
                  '.items | type == "array" and all(.[]; (.tags // []) | any(. == $t))' \
                  list.json >/dev/null; then
             echo "::error::the list ignored the tags filter, or its shape moved -- check the budget query in the handoff job"; exit 1
           fi
+          # `created_at` must be a NUMBER, which nothing above establishes.
+          # The budget compares it against an epoch, and jq sorts every string
+          # above every number -- so an ISO string would make every session
+          # satisfy `>= midnight`, the cap would read as permanently reached,
+          # and every handoff would decline. A missing field fails the other
+          # way and is worse: the handoff reads `.created_at // 0`, which
+          # counts nothing, so the cap would silently stop applying. Neither
+          # shows up as an error anywhere else, which is the whole reason to
+          # assert it in the one job that exists to be read.
+          #
+          # Before the window check, not after, purely so the message fits the
+          # fault: an absent or null `created_at` also fails `>= $since`, so
+          # testing the window first would report a filter problem for what is
+          # really a schema change.
+          if ! jq -e '.items | all(.[]; (.created_at | type) == "number")' \
+                 list.json >/dev/null; then
+            echo "::error::a session's created_at is not a number. As a string the cap would decline every handoff; absent, it would stop applying altogether. Check the budget's date arithmetic in the handoff job."; exit 1
+          fi
+          if ! jq -e --argjson since "$since" \
+                 '.items | all(.[]; .created_at >= $since)' list.json >/dev/null; then
+            echo "::error::the list returned sessions older than created_after -- the window filter is not being applied. The cap is still correct (the handoff re-filters locally), but the listing will grow without bound and eventually exceed the 10-page limit, at which point every handoff declines."; exit 1
+          fi
+
           echo "list: $(jq '.items | length' list.json) $SESSION_TAG session(s) in the last 7 days"
           echo "Preflight passed."
 
