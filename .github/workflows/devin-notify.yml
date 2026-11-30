@@ -41,6 +41,14 @@ on:
         required: false
         default: "tsarna-renovate[bot]"
         type: string
+      devin_bot:
+        description: >-
+          Login of the Devin GitHub App. Its comments, and those of the
+          repository's owner, members and collaborators, are the only ones read
+          for a slack marker.
+        required: false
+        default: "devin-ai-integration[bot]"
+        type: string
 
 permissions: {}
 
@@ -88,15 +96,24 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           LABEL: ${{ inputs.label }}
+          DEVIN_BOT: ${{ inputs.devin_bot }}
         run: |
           set -euo pipefail
 
           PR_URL="${GITHUB_SERVER_URL}/${REPO}/pull/${PR}"
 
           # --- the sentence -------------------------------------------------
+          # Only Devin's own comments and a maintainer's count. Anyone who can
+          # comment on the PR could otherwise write the line that lands in the
+          # channel. Maintainers stay in so the owner can correct a summary by
+          # hand (a later marker wins).
           # Flattened first: the marker is written by an agent and may well wrap
           # across lines in the comment body.
-          all=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[].body' \
+          all=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+                | jq -r --arg bot "$DEVIN_BOT" '.[]
+                    | select(.user.login == $bot
+                             or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
+                    | .body' \
                 | tr '\r\n\t' '   ')
           raw=$(printf '%s' "$all" | grep -o '<!-- *slack:[^>]*-->' | tail -1 \
                 | sed -e 's/^<!-- *slack: *//' -e 's/ *-->$//') || raw=""

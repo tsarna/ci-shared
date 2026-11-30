@@ -85,14 +85,23 @@ It runs only when all of this holds:
 - the branch matches `^renovate/[A-Za-z0-9._/-]{1,200}$` and the head SHA is 40
   hex characters;
 - no `devin-hold` label;
-- no existing handoff comment for **this head SHA** — Renovate rebases its
-  branches, so dedupe is per tree, not per PR. A rebase deserves a fresh look;
-  a re-run of the same tree does not;
+- no existing handoff for **this head SHA** — Renovate rebases its branches,
+  so dedupe is per tree, not per PR. A rebase deserves a fresh look; a re-run
+  of the same tree does not. Checked twice: first for the gate's
+  `<!-- devin-ci-fix sha=… -->` comment, counting only comments by
+  `github-actions[bot]` or an owner, member or collaborator; then in Devin's
+  session list for a session tagged `sha-<head>`. The tag is set in the same
+  request that creates the session, so a run that died before writing its
+  comment is still caught. That run's comment is written then, and no second
+  session opens;
 - the daily session cap has not been reached. This is counted from Devin's own
-  session list, so it holds across repos, and it **fails closed**: if the list
-  cannot be read or does not parse, no session opens. It is still a
-  time-of-check race — several PRs going red at once all read the same count —
-  so the per-head-SHA marker, not the cap, is the tight bound.
+  session list, so it holds across repos. The list is filtered on the server to
+  the `renovate-ci` tag and the last seven days, every page is read (up to ten
+  pages of 200), and the tag and date are checked again on our side. It
+  **fails closed**: if the list cannot be read, does not parse, or runs past
+  ten pages, no session opens. It is still a time-of-check race — several PRs
+  going red at once all read the same count — so the per-head-SHA dedupe, not
+  the cap, is the tight bound.
 
 Failing job names come from the Actions API (`checks / checks`, as the UI shows
 them), not from a hand-maintained list, and are character-bounded before they
@@ -143,8 +152,9 @@ would have left the one file the agent is told to obey verbatim mutable.
 Two halves, in two files, posting to the same private `#automation` channel
 through an incoming webhook read from SSM.
 
-**`ci-gate.yml` reports the trigger.** A handoff opened, or declined — cap
-reached, session list unreadable, response shape moved. The declines matter
+**`ci-gate.yml` reports the trigger.** A handoff opened, failed (session
+creation returned an error), or declined — cap reached, session list unreadable
+or too long, response shape moved. The declines matter
 most: a handoff that silently does not happen is the failure nothing else
 reports.
 
@@ -162,13 +172,19 @@ tells the session to end its PR comment with
 <!-- slack: pre-existing race in vinculum-bus eventbus.go:901; the pflag bump is untouched -->
 ```
 
-and `devin-notify` lifts it out. The marker may start with `needs-human:`,
+and `devin-notify` lifts it out. Only comments by the Devin app
+(`devin_bot`, default `devin-ai-integration[bot]`) or by the repository's
+owner, members and collaborators are read, and the last such marker wins. A
+maintainer can correct a summary by posting a marker of their own; a passer-by
+cannot write the line that lands in the channel. The marker may start with `needs-human:`,
 which the GitOps skill uses for its "real change, but must not be made
 mechanically" outcome — otherwise indistinguishable from `devin-no-fix`.
 No marker is not an error: the notice goes out with the PR title and says the
 summary line was missing.
 
-Why not have Devin post it directly? Because it cannot. Devin's v3 API has no
+Why not have Devin post it directly? Because the sessions this gate opens
+cannot. That claim is about a session created through the API by a service
+user; it is not true of Devin in general. Devin's v3 API has no
 session-completion trigger — the automation `event_type` enum has no session
 event at all — and a session created by a **service user** has no Slack access:
 the integration hangs off a linked user profile, which `bot_apk` has none of.
@@ -177,6 +193,14 @@ empty`, and after the app was invited to the channel, `C0CMJDNJRC0 resolves to
 a channel that exists, but this session can't use it`. The `notifications.slack`
 field on the create request is accepted and silently ignored (so is
 `zzz_definitely_not_a_field` — that is how the ignoring was established).
+
+Two routes the docs describe might give a session Slack access, and neither has
+been tried here. One is creating the session as a linked human user
+(`create_as_user_id`), which spends that person's identity on an automated
+run. The other is a Devin Automation triggered by GitHub `check_run` or
+`workflow_run`, configured with Slack channels; that moves the trigger, the
+trust checks and the budget out of this repository. Either would still need a
+"session finished" signal that the API does not have.
 
 Doing it this way also keeps the webhook inside our own CI instead of handing it
 to the vendor, costs no ACU, and cannot be skipped by a session that ran out of
@@ -230,8 +254,9 @@ is, so a 403 there is not a permissions problem to chase. The org id is on the
 users and their keys are created.
 
 The v3 schema has **no `idempotent` field** and **no `branch` field**. So the
-per-head-SHA marker comment is the only thing between a persistently red PR and
-one session per CI run, and the branch is named in the prompt instead.
+per-head-SHA marker comment and the `sha-<head>` session tag are what stand
+between a persistently red PR and one session per CI run, and the branch is
+named in the prompt instead.
 
 ### Labels
 
@@ -274,6 +299,7 @@ once: revoke the role's policy, or delete the SSM parameter — that is the only
 real kill switch, and it stops new sessions only. **There is no kill switch for
 a session already running**; stop that one in the Devin app.
 
-Note also that the marker comment is not authenticated: anyone who can comment
-on a PR can pre-plant `<!-- devin-ci-fix sha=… -->` and suppress the handoff
-for that tree. That direction is benign, but it is not a guarantee.
+Both markers are read only from trusted authors. A `<!-- devin-ci-fix sha=… -->`
+counts only when `github-actions[bot]` or a maintainer wrote it, and a
+`<!-- slack: … -->` only when Devin or a maintainer did. Anyone else who can
+comment can neither suppress a handoff nor put words in the channel.
